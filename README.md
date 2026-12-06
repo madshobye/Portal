@@ -2328,3 +2328,144 @@ can cause wobble. The marker must remain sufficiently visible.
 `stop()` clears scheduling and invalidates pending observations; `start()` resumes.
 `dispose()` also releases the worker and frame canvases, without stopping the
 sketch's camera. Browser background throttling still applies.
+
+## Algorithmic clay G-code (`portal/clayGcode.js`)
+
+`PortalClayGcode` turns a JavaScript radial shape into concentric floors, a
+continuous spiral wall and a flat finishing ring. Coordinates are millimetres,
+with X0/Y0 at the circular bed centre and positive Z upward. It exports a file;
+it does not connect to or start a printer.
+
+```js
+await loadScript('portal/clayGcode.js');
+const clay = new PortalClayGcode();
+const job = clay.generate({
+  height: 80,
+  radius: (angle, t) => 30 + 6 * Math.sin(Math.PI * t)
+    + 2.8 * Math.sin(Math.PI * t) * Math.cos(6 * angle - t * Math.PI * 1.4),
+});
+// In draw():
+if (uiButton('Download G-code', { x: 20, y: 20, width: 190, height: 38 }).clicked) {
+  clay.download('vase.gcode');
+}
+```
+
+- `generate({ radius, height, name })` returns `paths`, `bounds`, `length` (mm),
+  `volumeCm3`, `extrusionMm`, `printMinutes` (deposition only), and `lineWidth`.
+- `radius(angle, t)` returns a positive toolpath radius in mm; angle is radians,
+  `t` is normalized wall height. Use a smooth, periodic contour. This is a radial
+  path generator, not a mesh slicer or an overhang/collision checker.
+- `toGcode()` returns the file text; `download(filename)` saves it from a button.
+- `paths` contains `{ type, points: [{ x, y, z }] }` extrusion paths. Travel and
+  the floor pause are added on export and are not clay geometry in the preview.
+
+Defaults are transcribed from the supplied Clay Slicer example: 2 mm nozzle,
+1 mm layers, 35 mm/s, 4.4 cm³/min, effective E-diameter 4.5 mm, centred 400 mm
+bed, two floors at 140% line-width spacing, a 20-second pause with 300 mm lift,
+and a flat top ring. Floor spacing of 140% can leave gaps; reduce `floorSpacing`
+toward 1 for closer fill. Floors use nested scaled contours, not geometric offsets;
+the circular base in the example makes them concentric circles.
+
+Extrusion per mm is `(flowCm3PerMinute * 1000 / 60 / printSpeed) /
+(PI * (extrusionDiameter / 2)^2)`. This reproduces the reference's effective E
+scale; it is not a claim about physical filament diameter. The JSON profile export
+supplied with the example contained no profiles. These defaults are uncalibrated;
+verify the effective E scale and dry-run without clay before printing.
+
+Constructor overrides include `layerHeight`, `printSpeed`, `flowCm3PerMinute`,
+`extrusionDiameter`, `bedDiameter`, `maxZ`, `resolution`, `floorLayers`,
+`floorSpacing`, `pauseSeconds`, `pauseLift`, `travelSpeed`, `liftSpeed`, and
+`clearance`. `maxZ: 400` is a conservative configured travel limit, not an asserted
+printer specification. Out-of-bed geometry and out-of-range lifts are rejected.
+All speeds are mm/s. Export uses G21/G90/M82, startup G28 and absolute E; no heater
+commands or end homing. Travel uses 5 mm clearance without automatic retraction.
+Stopping flow on travel may need printer-specific pressure control.
+
+[Orbitable 80 mm demo](experiments/clay-gcode/) — edit `vaseRadius()` in its
+`sketch.js`. Serve the repository root to load the new local module.
+Validation: `node --test P1/tests/clayGcode.test.cjs`.
+
+### Folded coral experiment and arbitrary paths
+
+The clay demo now has **Vase** and **Coral walls** buttons. Coral unfolds a submenu:
+**V1 Maze** (rounded Hilbert path), **V2 Waves** (slow coherent noise), and
+**V3 Ruffles** (shorter waves). Switching presets preserves the orbit camera;
+download exports the currently selected design with a version-specific filename.
+
+`clay.generatePaths({ paths, height, name })` accepts arbitrary extrusion paths,
+including non-radial open walls. Each entry is `{ type: 'FLOOR' | 'WALL' | 'TOP',
+points: [{ x, y, z }, ...] }`. It copies and validates coordinates, checks bed and
+Z bounds, calculates the same extrusion statistics and uses the same exporter.
+Separate paths are connected by lifted non-extruding travel. Callers are responsible
+for path spacing and support; arbitrary paths do not automatically get overlap checks.
+
+The local `experiments/clay-gcode/coral.js` algorithm builds a rounded 8×8 Hilbert
+maze, then applies two smooth noise-driven shears as Z grows. It prints two raster
+floor layers and 78 planar wall layers, alternating extrusion direction. Unlike
+the vase, coral is not spiral mode. It does not add a closed finishing ring to the
+open wall. The footprint including the floor is about 78×78 mm, with 80 mm height.
+
+Coral generation checks exact XY segment separation between nonlocal wall branches
+at every layer, excluding local neighbouring segments within two clearance lengths
+of path distance. It limits corresponding-point movement between adjacent layers
+to 30% of bead width and subtracts twice the maximum shift from the measured spacing
+for a conservative inter-layer bound. All three shipped versions retain at least
+1.2 mm calculated edge clearance. This checks these generated paths, not arbitrary
+3D nozzle collisions or the stability/shrinkage of wet clay. Floor lines intentionally
+join/overlap and are excluded from wall-clearance checks. Unsafe parameter changes
+throw an error and disable export of that design.
+
+### V4: circular contact walls with size parameters
+
+**Coral walls → V4 Contact** is an additional experiment; V1–V3 remain unchanged.
+V4 exposes Slim UI sliders for bottom diameter, top diameter, height, ring count,
+fold count, wave strength, and twist. Diameters are outer envelope limits in mm,
+including bead width (a small margin remains). Height is the total object height.
+The radius envelope interpolates between bottom and top. A 60 mm bottom, 90 mm top,
+60 mm height with the default 0.7 mm waves / 0.1-turn twist produces a flared,
+bowl-shaped network of folded walls, not an empty bowl interior.
+
+Drag sliders; V4 and V5 regenerate automatically 500 ms after the last change, once the pointer is released. Pending edits hide the
+export control, so export cannot silently use an older geometry. The chosen values
+are included in the G-code model comment. Orbit pose is preserved during rebuilding.
+
+`makeContactCoralPaths(...)` in the experiment creates two circular floor layers and
+3–5 nested ruffled wall contours at each Z. Alternating ruffle phase brings adjacent
+walls together at repeated nodes; nominal radial centreline spacing at a contact is
+92% of bead width, deliberately overlapping bead edges by about 0.18 mm with the
+reference settings. The default five rings and six folds provide 24 designed contact
+nodes per layer. Shared evolving waves and twist preserve ring order. Top bead-width
+bands in the preview make these contacts visible; the main wall ribbons remain a
+lightweight toolpath preview, not a full deposited-material simulation.
+
+V4 checks positive radial ordering, self-pinching, exact segment distances between
+rings, at least one bead contact for every adjacent ring pair at every layer, no
+contacts with non-adjacent rings, and per-layer lateral shift below 30% of bead width.
+Centreline gaps below 65% of bead width are rejected as excessive overlap. This is
+intentional contact geometry, unlike V1–V3's separated-wall clearance checks. Wet-clay
+bonding and structural stability still depend on pressure, material and drying.
+A steep flare, tight folds or rapid twist can be rejected; reduce waves/twist or taper,
+increase height, or give the rings more room. Invalid generation disables download.
+
+### V5: continuous spiral maze
+
+V5 Spiral replaces the earlier disconnected Voronoi network. It grows a seeded
+random tree on a circular grid, traces its single thickened boundary and smooths
+that boundary into an irregular closed maze contour. A flat first revolution is
+followed by a continuously rising spiral and a flat finishing revolution. The
+entire wall is exported as ONE extrusion path: no internal travel, lift, retraction,
+or extrusion resets. Bottom-off starts at one layer height and is the default.
+With the bottom enabled, the two floor layers and floor pause precede the wall;
+continuity applies to the wall, not to those separate floor operations.
+
+Controls: bottom/top diameter, height, maze branches, wave strength and pattern
+seed. V4 and V5 regenerate 500 ms after the last slider change and pointer release.
+Export is hidden while edits are pending. Changing dimensions too sharply or making
+the maze too tight reports an error and disables export.
+
+Tests verify one wall path, monotonic Z and E, bounded segment lengths (including
+revolution seams), final height and no non-extruding movement within the wall.
+Spacing checks sample each full revolution and lateral shifts are bounded; this is
+not a guarantee of nozzle clearance or wet-clay stability. The continuous maze has
+folds instead of actual branching junctions, avoiding retracing or depositing
+unwanted connectors through the original network. Dry-run and calibrate before use.
